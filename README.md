@@ -6,7 +6,7 @@
 
 这游戏得靠左右手柄各自的加速度计来识别挥拳动作。问题是 macOS 上 Joy-Con 走系统蓝牙连上以后只是个普通手柄——GCController 压根不吐 Joy-Con 的 IMU 数据（只给 DS4/DualSense 开放）。结果就是游戏能进，出拳没反应。
 
-翻了下 Astris 的配置，发现它内置了 Cemuhook DSU 体感输入，支持左右手两个独立槽位。行，那就绕开系统框架，用 IOKit 直接跟两个 Joy-Con 聊 HID 协议把 IMU 读出来，再用 DSU 协议喂给它。链路很短：
+Astris 内置了 Cemuhook DSU 体感输入，支持左右手两个独立槽位。绕开系统框架，用 IOKit 直接跟两个 Joy-Con 聊 HID 协议把 IMU 读出来，再用 DSU 协议喂给它。链路很短：
 
     Joy-Con (蓝牙 HID) → JoyConBridge → DSU (UDP 26760) → Astris → 游戏
 
