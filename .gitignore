@@ -1,6 +1,8 @@
 # Build artifacts
 .build/
-dist/
+
+# App bundle (installer DMG in dist/ is committed)
+dist/JoyConBridge.app/
 
 # macOS
 .DS_Store
