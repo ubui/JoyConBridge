@@ -37,7 +37,7 @@ final class ConnectionWatchdog {
     private let kickCooldown: TimeInterval = 90
 
     func start() {
-        queue.async {
+        queue.async { [self] in
             guard self.timer == nil else { return }
             let t = DispatchSource.makeTimerSource(queue: self.queue)
             t.schedule(deadline: .now() + 5, repeating: self.pollInterval)

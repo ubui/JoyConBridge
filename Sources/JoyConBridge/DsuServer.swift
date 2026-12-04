@@ -59,7 +59,7 @@ final class DsuServer {
 
     /// Raw BSD UDP socket: simple, reliable for a many-client reply protocol.
     func start(port: UInt16) {
-        queue.async {
+        queue.async { [self] in
             guard !self.isRunning else { return }
             let fd = socket(AF_INET, SOCK_DGRAM, 0)
             guard fd >= 0 else { self.onLog?("socket() failed"); return }
