@@ -10,14 +10,20 @@ import IOKit.hid
 ///
 /// 检测：周期性对比「IOBluetooth 配对设备的连接状态」与「内核 HID
 /// 层的实际枚举结果」。两者背离持续超过阈值即判定假连接。
-/// 处置：disconnect() 踢掉死链路，稍后 openConnection() 尝试自动重连；
+/// 处置：closeConnection() 踢掉死链路，稍后 openConnection() 尝试自动重连；
+/// 重连成功后立刻 performSDPQuery 强制服务重发现（刷新系统缓存的 HID
+/// 服务记录，逼 HID 服务重新注册——睡醒假连的常见病灶就是缓存 SDP 复用）。
 /// 若手柄深度休眠重连失败，则提示按键唤醒（手柄按键会触发全新握手）。
 ///
 /// 内核 HID 枚举独立于 JoyConHIDService 的 IOHIDManager ——
 /// 客户端卡住或被停止都不会蒙蔽看门狗。
-final class ConnectionWatchdog {
+final class ConnectionWatchdog: NSObject {
 
     static let shared = ConnectionWatchdog()
+
+    private override init() {
+        super.init()
+    }
 
     /// 日志钩子（BridgeModel 接入菜单日志区）。
     var onLog: ((String) -> Void)?
@@ -115,12 +121,28 @@ final class ConnectionWatchdog {
             }
             let result = dev.openConnection()
             if result == kIOReturnSuccess {
-                NSLog("ConnectionWatchdog: %@ 自动重连成功", name)
-                self.onLog?("看门狗：\(name) 已自动重连")
+                NSLog("ConnectionWatchdog: %@ 自动重连成功，发起 SDP 重查", name)
+                self.onLog?("看门狗：\(name) 已自动重连，SDP 重查中…")
+                // 强制 SDP 重发现：刷新系统缓存的服务记录，逼 HID 服务重新注册。
+                // 睡醒假连的病灶就是 macOS 复用旧 SDP 缓存、跳过 HID 注册。
+                _ = dev.performSDPQuery(self)
             } else {
                 NSLog("ConnectionWatchdog: %@ 自动重连失败 0x%08x", name, result)
                 self.onLog?("看门狗：\(name) 已断开，请按任意键唤醒重连")
             }
+        }
+    }
+
+    // MARK: - SDP re-query callback (IOBluetooth informal protocol)
+
+    @objc func sdpQueryComplete(_ device: IOBluetoothDevice, status: IOReturn) {
+        let name = device.name ?? device.addressString ?? "Joy-Con"
+        if status == kIOReturnSuccess {
+            NSLog("ConnectionWatchdog: %@ SDP 重查完成，服务记录已刷新", name)
+            onLog?("看门狗：\(name) SDP 重查完成，HID 服务记录已刷新")
+        } else {
+            NSLog("ConnectionWatchdog: %@ SDP 重查失败 0x%08x", name, status)
+            onLog?("看门狗：\(name) SDP 重查失败 (0x\(String(UInt32(bitPattern: status), radix: 16)))")
         }
     }
 
