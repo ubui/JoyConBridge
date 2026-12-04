@@ -13,9 +13,12 @@ final class BridgeModel: ObservableObject {
     @Published var logLines: [String] = []
     @Published var leftHz: Double = 0
     @Published var rightHz: Double = 0
+    @Published var watchdogEnabled: Bool
+    @Published var loginItemEnabled = false
 
     let hid = JoyConHIDService.shared
     let dsu = DsuServer()
+    let watchdog = ConnectionWatchdog.shared
 
     /// Slot mapping: left Joy-Con → slot, right Joy-Con → slot.
     var leftSlot: UInt8 { 0 }
@@ -25,6 +28,9 @@ final class BridgeModel: ObservableObject {
     private var lastHzTick = Date()
 
     private init() {
+        watchdogEnabled = UserDefaults.standard.object(forKey: "watchdogEnabled") as? Bool ?? true
+        watchdog.enabled = watchdogEnabled
+        loginItemEnabled = LoginItem.isEnabled
         // HID → DSU
         hid.onMotion = { [weak self] side, sample in
             guard let self else { return }
@@ -57,6 +63,9 @@ final class BridgeModel: ObservableObject {
         dsu.onClientListChange = { [weak self] count in
             DispatchQueue.main.async { self?.clientCount = count }
         }
+        watchdog.onLog = { [weak self] line in
+            DispatchQueue.main.async { self?.pushLog(line) }
+        }
 
         // 1 Hz rate meter.
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
@@ -72,10 +81,40 @@ final class BridgeModel: ObservableObject {
     func startAll() {
         hid.start()
         dsu.start(port: 26760)
+        watchdog.start()
+        // 首次运行默认开启登录自启（之后以用户开关为准）。
+        if UserDefaults.standard.object(forKey: "loginItemEnabled") == nil {
+            setLoginItem(true)
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             self.serverRunning = self.dsu.isRunning
         }
         pushLog("JoyConBridge 已启动")
+    }
+
+    func setWatchdog(_ on: Bool) {
+        watchdogEnabled = on
+        watchdog.enabled = on
+        UserDefaults.standard.set(on, forKey: "watchdogEnabled")
+        pushLog("假连接看门狗\(on ? "已开启" : "已关闭")")
+    }
+
+    func setLoginItem(_ on: Bool) {
+        do {
+            try LoginItem.setEnabled(on)
+            loginItemEnabled = LoginItem.isEnabled
+            UserDefaults.standard.set(loginItemEnabled, forKey: "loginItemEnabled")
+            if loginItemEnabled {
+                pushLog(LoginItem.needsApproval
+                        ? "开机自启已注册，请在 系统设置 → 登录项 中批准"
+                        : "开机自启已开启")
+            } else {
+                pushLog("开机自启已关闭")
+            }
+        } catch {
+            loginItemEnabled = LoginItem.isEnabled
+            pushLog("开机自启设置失败：\(error.localizedDescription)")
+        }
     }
 
     func stopServer() {
@@ -93,6 +132,7 @@ final class BridgeModel: ObservableObject {
     }
 
     func quit() {
+        watchdog.stop()
         hid.stop()
         dsu.stop()
         exit(0)

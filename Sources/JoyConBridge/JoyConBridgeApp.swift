@@ -48,6 +48,24 @@ private struct MenuContent: View {
             }
             .font(.callout)
             Divider()
+            Toggle(isOn: Binding(
+                get: { model.watchdogEnabled },
+                set: { model.setWatchdog($0) }
+            )) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("假连接看门狗")
+                    Text("蓝牙在线但 HID 睡死时自动踢下线重连")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Toggle(isOn: Binding(
+                get: { model.loginItemEnabled },
+                set: { model.setLoginItem($0) }
+            )) {
+                Text("登录时自动启动")
+            }
+            Divider()
             Text("原版设置：控制器 → 开启「Route motion through DSU (CemuHook)」→ 服务器 127.0.0.1 端口 26760 → 玩家1 选槽位 0、玩家2 选槽位 1")
                 .font(.caption)
                 .foregroundStyle(.secondary)

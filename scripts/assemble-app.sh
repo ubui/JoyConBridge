@@ -60,3 +60,35 @@ PLIST
 
 codesign --force --deep -s - "$APP" 2>/dev/null || true
 echo "==> assembled $APP"
+
+# ---- DMG (drag-to-install: app + /Applications symlink) ----
+VERSION="1.0"
+DMG="$ROOT/dist/JoyConBridge-$VERSION-macOS.dmg"
+STAGING="$ROOT/.build/dmg-staging"
+echo "==> building DMG"
+rm -rf "$STAGING"
+mkdir -p "$STAGING"
+cp -R "$APP" "$STAGING/"
+ln -s /Applications "$STAGING/Applications"
+rm -f "$DMG"
+hdiutil create -volname "JoyConBridge $VERSION" -srcfolder "$STAGING" -ov -format UDZO "$DMG" >/dev/null
+echo "==> built $DMG"
+
+# ---- PKG (installer that drops the app into /Applications) ----
+PKG="$ROOT/dist/JoyConBridge-$VERSION-macOS.pkg"
+PKGROOT="$ROOT/.build/pkgroot"
+echo "==> building PKG"
+rm -rf "$PKGROOT"
+mkdir -p "$PKGROOT/Applications"
+cp -R "$APP" "$PKGROOT/Applications/"
+rm -f "$PKG"
+pkgbuild \
+    --root "$PKGROOT" \
+    --identifier dev.astris.joyconbridge \
+    --version "$VERSION" \
+    --install-location / \
+    "$PKG" >/dev/null
+echo "==> built $PKG"
+
+echo "==> done. installable artifacts in $ROOT/dist:"
+ls -lh "$ROOT/dist"
