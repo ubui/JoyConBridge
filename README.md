@@ -124,11 +124,38 @@ Astris / Ryujinx 系模拟器  →  游戏体感
 
 ```
 JoyConBridge/
+├── Package.swift                    SwiftPM 清单
 ├── README.md
+├── Sources/JoyConBridge/            源码
+│   ├── JoyConBridgeApp.swift          菜单栏 UI
+│   ├── BridgeModel.swift              状态桥接（HID → DSU）
+│   ├── JoyConHIDService.swift         Joy-Con HID 直连 + IMU 校准
+│   ├── DsuServer.swift                Cemuhook DSU 服务端
+│   ├── ConnectionWatchdog.swift       假连接看门狗
+│   ├── LoginItem.swift                登录自启
+│   └── Crc32.swift                    DSU 校验
+├── Resources/                       应用图标
+├── scripts/assemble-app.sh           一键构建 + 打包 DMG/PKG
+├── tools/probe_dsu.py                DSU 协议自检探针
 └── dist/
-    ├── JoyConBridge-1.0-macOS.dmg   DMG 安装镜像
-    └── JoyConBridge-1.0-macOS.pkg   PKG 安装器
+    ├── JoyConBridge.app               应用本体（构建产物，不入库）
+    ├── JoyConBridge-1.0-macOS.dmg     DMG 安装镜像
+    └── JoyConBridge-1.0-macOS.pkg     PKG 安装器
 ```
+
+## 从源码构建
+
+需要 macOS 13+ 和 Swift 5.9+（Xcode 命令行工具即可）：
+
+```bash
+# 一键构建 app + DMG + PKG，产物在 dist/
+zsh scripts/assemble-app.sh
+
+# 只编译不打包
+swift build -c release --disable-sandbox
+```
+
+构建脚本会把 `.app`、DMG、PKG 一起打好；`dist/JoyConBridge.app` 是中间产物，已加入 `.gitignore`，仓库只追踪两个安装包。
 
 ## License
 
