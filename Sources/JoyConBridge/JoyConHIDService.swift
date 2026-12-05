@@ -130,12 +130,23 @@ public final class JoyConHIDService {
         let side: Side = pid == 0x2006 ? .left : .right
         guard states.allSatisfy({ $0.device !== device }) else { return }
 
+        // macOS 可能为同一物理设备枚举出多个 IOHIDDevice 对象（hidutil 里
+        // 每个 Joy-Con 出现两次、registry ID 相同）。按注册表 ID 去重，
+        // 避免重复初始化 + 双份 onMotion 转发。
+        var regID: UInt64 = 0
+        IORegistryEntryGetRegistryEntryID(IOHIDDeviceGetService(device), &regID)
+        if states.contains(where: { $0.regID == regID && regID != 0 }) {
+            NSLog("JoyConHIDService: Joy-Con \(side.rawValue) 重复 HID 对象 (regID=0x%lx)，忽略", regID)
+            return
+        }
+
         // IOHIDManagerOpen already opened matched devices; do NOT re-open or
         // register per-device callbacks here (both assert post-activation).
         let state = DeviceState(device: device, side: side)
+        state.regID = regID
         states.append(state)
 
-        NSLog("JoyConHIDService: attached Joy-Con \(side.rawValue)")
+        NSLog("JoyConHIDService: attached Joy-Con \(side.rawValue) (regID=0x%lx)", regID)
         connected.insert(side)
         onConnectionChange?(side, true)
         sendNextStep(state)
@@ -268,12 +279,23 @@ public final class JoyConHIDService {
             let flash = Data(replyData.dropFirst(5))
             switch address {
             case 0x6020:
+                NSLog("JoyConHIDService: %@ 出厂校准 0x6020 %d B: %@",
+                      state.side.rawValue, flash.count,
+                      flash.map { String(format: "%02x", $0) }.joined(separator: " "))
                 state.calib.applyFactory(flash)
             case 0x8026:
+                NSLog("JoyConHIDService: %@ 用户校准 0x8026 %d B: %@",
+                      state.side.rawValue, flash.count,
+                      flash.map { String(format: "%02x", $0) }.joined(separator: " "))
                 state.calib.applyUser(flash)
             default:
                 break
             }
+            NSLog("JoyConHIDService: %@ 校准生效 accelScale=%@ gyroScale=%@ gyroOffset=%@",
+                  state.side.rawValue,
+                  "\(state.calib.accelScale)",
+                  "\(state.calib.gyroScale)",
+                  "\(state.calib.gyroOffset)")
         }
         state.currentStep = nil
         state.initRetryCount = 0
@@ -384,7 +406,7 @@ public final class JoyConHIDService {
 
     // MARK: - Conversion + forwarding
 
-    private struct IMURawSample {
+    private struct IMURawSample: Equatable {
         var ax: Int16, ay: Int16, az: Int16
         var gx: Int16, gy: Int16, gz: Int16
 
@@ -397,16 +419,82 @@ public final class JoyConHIDService {
         }
     }
 
+    /// 运行时陀螺零偏追踪。
+    ///
+    /// Joy-Con 出厂 SPI 校准可能读取失败（静止偏移未减掉）或解析出
+    /// 错误数值（偏移巨大）。这里用「静止窗口均值」实测零偏并减掉，
+    /// 不依赖 SPI 校准是否正确。静止判定：|accel| ≈ 1 g 且陀螺方差小。
+    private struct GyroZeroTracker {
+        var offset: (Float, Float, Float) = (0, 0, 0)
+        private var ring: [(Float, Float, Float)] = []
+        private var accelRing: [Float] = []
+        private let window = 120        // ~2 s @ 60 Hz 独立样本
+        private let accelLo: Float = 0.70
+        private let accelHi: Float = 1.35
+        private let gyroStdMax: Float = 8.0   // dps，静止时各轴 std 远小于此
+
+        mutating func update(gx: Float, gy: Float, gz: Float, accelMag: Float) {
+            ring.append((gx, gy, gz))
+            accelRing.append(accelMag)
+            guard ring.count >= window else { return }
+            if ring.count > window {
+                ring.removeFirst()
+                accelRing.removeFirst()
+            }
+            // 静止 = 加速度全程在 1g 附近
+            guard accelRing.allSatisfy({ $0 > accelLo && $0 < accelHi }) else { return }
+            // 陀螺各轴 std < 阈值（对恒定大偏移也成立，偏移是均值不是方差）
+            for axis in 0..<3 {
+                let vals = ring.map { [$0.0, $0.1, $0.2][axis] }
+                let mean = vals.reduce(0, +) / Float(vals.count)
+                let varr = vals.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Float(vals.count)
+                guard varr.squareRoot() < gyroStdMax else { return }
+            }
+            // 用慢 IIR 跟踪，避免单次噪声抖动
+            let alpha: Float = 0.1
+            let mx = ring.reduce(0) { $0 + $1.0 } / Float(ring.count)
+            let my = ring.reduce(0) { $0 + $1.1 } / Float(ring.count)
+            let mz = ring.reduce(0) { $0 + $1.2 } / Float(ring.count)
+            offset.0 += alpha * (mx - offset.0)
+            offset.1 += alpha * (my - offset.1)
+            offset.2 += alpha * (mz - offset.2)
+        }
+    }
+
+    private var gyroZero: [Side: GyroZeroTracker] = [:]
+    private var lastRaw: [Side: IMURawSample] = [:]
+    private var lastForwardAt: [Side: TimeInterval] = [:]
+
     private func forward(_ state: DeviceState, raw: IMURawSample) {
+        // 同一 0x30 报告内 3 个 IMU 槽常为同一份数据的复制（实测字节级
+        // 相同）。只转发变化的样本；真静止时至少每 30ms 放行一条，
+        // 保证 Astris 侧时间戳持续推进。
+        let now = Date().timeIntervalSince1970
+        if let last = lastRaw[state.side], last == raw,
+           let lastAt = lastForwardAt[state.side], now - lastAt < 0.03 {
+            return
+        }
+        lastRaw[state.side] = raw
+        lastForwardAt[state.side] = now
+
         let c = state.calib
-        let sample = MotionSample(
-            gx: (Float(raw.gx) - c.gyroOffset.0) * c.gyroScale.0,
-            gy: (Float(raw.gy) - c.gyroOffset.1) * c.gyroScale.1,
-            gz: (Float(raw.gz) - c.gyroOffset.2) * c.gyroScale.2,
-            ax: Float(raw.ax) * c.accelScale.0,
-            ay: Float(raw.ay) * c.accelScale.1,
-            az: Float(raw.az) * c.accelScale.2
-        )
+        var gx = (Float(raw.gx) - c.gyroOffset.0) * c.gyroScale.0
+        var gy = (Float(raw.gy) - c.gyroOffset.1) * c.gyroScale.1
+        var gz = (Float(raw.gz) - c.gyroOffset.2) * c.gyroScale.2
+        let ax = Float(raw.ax) * c.accelScale.0
+        let ay = Float(raw.ay) * c.accelScale.1
+        let az = Float(raw.az) * c.accelScale.2
+
+        // 运行时自动校零：静止窗口实测零偏并减掉。
+        let accelMag = (ax * ax + ay * ay + az * az).squareRoot()
+        var tracker = gyroZero[state.side] ?? GyroZeroTracker()
+        tracker.update(gx: gx, gy: gy, gz: gz, accelMag: accelMag)
+        gyroZero[state.side] = tracker
+        gx -= tracker.offset.0
+        gy -= tracker.offset.1
+        gz -= tracker.offset.2
+
+        let sample = MotionSample(gx: gx, gy: gy, gz: gz, ax: ax, ay: ay, az: az)
         lastSample[state.side] = sample
         onMotion?(state.side, sample)
     }
@@ -418,6 +506,7 @@ private final class DeviceState {
     let device: IOHIDDevice
     let side: JoyConHIDService.Side
 
+    var regID: UInt64 = 0
     var packetCounter: UInt8 = 0
     var calib = IMUCalibration.fallback
     var initStarted = false
