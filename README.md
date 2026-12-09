@@ -7,6 +7,7 @@ macOS 菜单栏小工具：通过 IOKit HID 直连 Nintendo Switch Joy-Con（左
 - 双 Joy-Con 各自独立 IMU（加速度计 + 陀螺仪），slot 0 = 左手、slot 1 = 右手
 - 标准 Cemuhook DSU 服务端（`DSUC`/`DSUS`，版本 1001），端口 `26760`
 - 蓝牙 HID 直连，自动完成初始化序列：启用震动 → 启用 IMU → 读取 SPI 工厂/用户校准 → 切换 0x30 全报文模式
+- 只接管原始 `IOHIDUserDevice` 接口，忽略 macOS 的游戏控制器封装，避免双对象重复初始化导致报告停更
 - 校准数据按官方公式换算（accel = 4/(sens−origin) G，gyro = 936/(sens−origin) °/s），静止时 |a| ≈ 1 g
 - 运行时陀螺自动校零：静止窗口实测零偏并减掉，即使 SPI 校准读取失败也不会出现"没动却有体感"的漂移
 - 初始化带超时重试（单手柄休眠唤醒、双手柄竞争均可自愈）
@@ -139,7 +140,6 @@ JoyConBridge/
 ├── scripts/assemble-app.sh           一键构建 + 打包 DMG/PKG
 ├── tools/probe_dsu.py                DSU 协议自检探针
 └── dist/
-    ├── JoyConBridge.app               应用本体（构建产物，不入库）
     ├── JoyConBridge-1.0-macOS.dmg     DMG 安装镜像
     └── JoyConBridge-1.0-macOS.pkg     PKG 安装器
 ```
@@ -156,7 +156,7 @@ zsh scripts/assemble-app.sh
 swift build -c release --disable-sandbox
 ```
 
-构建脚本会把 `.app`、DMG、PKG 一起打好；`dist/JoyConBridge.app` 是中间产物，已加入 `.gitignore`，仓库只追踪两个安装包。
+构建脚本会生成 DMG、PKG 两个安装包；中间的 `.app` 放在 `.build/JoyConBridge.app`，不会在 `dist/` 留下第二个应用，避免 Spotlight / 启动台出现重复图标。仓库只追踪两个安装包。
 
 ## License
 

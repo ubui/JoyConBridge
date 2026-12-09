@@ -130,11 +130,19 @@ public final class JoyConHIDService {
         let side: Side = pid == 0x2006 ? .left : .right
         guard states.allSatisfy({ $0.device !== device }) else { return }
 
-        // macOS 可能为同一物理设备枚举出多个 IOHIDDevice 对象（hidutil 里
-        // 每个 Joy-Con 出现两次、registry ID 相同）。按注册表 ID 去重，
-        // 避免重复初始化 + 双份 onMotion 转发。
+        // macOS 为每个 Joy-Con 同时暴露两个 HID 对象：
+        //   IOHIDUserDevice              —— 原始报告（0x21 ACK / 0x30 IMU）
+        //   AppleGCHIDUserEventDriver    —— 系统游戏控制器封装，不转发原始 IMU
+        // 两者 PID 相同，若都初始化会重复发送握手命令、争抢 HID 接口，
+        // 严重时启动后报告停更。只接管原始接口。
+        let service = IOHIDDeviceGetService(device)
+        guard IOObjectConformsTo(service, "IOHIDUserDevice") != 0 else {
+            NSLog("JoyConHIDService: 忽略 %@ 的系统游戏控制器封装对象", side.rawValue)
+            return
+        }
+
         var regID: UInt64 = 0
-        IORegistryEntryGetRegistryEntryID(IOHIDDeviceGetService(device), &regID)
+        IORegistryEntryGetRegistryEntryID(service, &regID)
         if states.contains(where: { $0.regID == regID && regID != 0 }) {
             NSLog("JoyConHIDService: Joy-Con \(side.rawValue) 重复 HID 对象 (regID=0x%lx)，忽略", regID)
             return

@@ -3,7 +3,9 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="$ROOT/.build/release"
-APP="$ROOT/dist/JoyConBridge.app"
+# Keep the intermediate .app under .build so Spotlight/Launchpad only sees
+# the copy installed in /Applications — not a duplicate app in dist/.
+APP="$ROOT/.build/JoyConBridge.app"
 
 echo "==> swift build (release)"
 swift build -c release --disable-sandbox --package-path "$ROOT"
