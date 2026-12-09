@@ -280,11 +280,24 @@ public final class JoyConHIDService {
     }
 
     private func completeStep(_ state: DeviceState, replyData: Data) {
-        if let step = state.currentStep, case .readSPI(let address, _) = step {
-            // SPI read replies echo the request header first (4 B address +
-            // 1 B length = 5 B, per SDL SwitchSPIOpData_t); flash data follows.
-            guard replyData.count > 5 else { return }
-            let flash = Data(replyData.dropFirst(5))
+        if let step = state.currentStep, case .readSPI(let address, let requestedLength) = step {
+            // SPI read replies echo: 4B little-endian address + 1B length,
+            // followed by the flash bytes. Both calibration reads use
+            // subcommand 0x10, so a delayed reply from the previous read can
+            // otherwise be mistaken for the current one. Verify the echoed
+            // address/length before touching calibration state.
+            guard replyData.count >= 5 else { return }
+            let echoedAddress = UInt32(replyData[0])
+                | (UInt32(replyData[1]) << 8)
+                | (UInt32(replyData[2]) << 16)
+                | (UInt32(replyData[3]) << 24)
+            guard echoedAddress == address, Int(replyData[4]) == requestedLength else {
+                NSLog("JoyConHIDService: %@ 忽略错位 SPI 应答（期望 0x%04x/%dB，收到 0x%04x/%dB）",
+                      state.side.rawValue, address, requestedLength,
+                      echoedAddress, Int(replyData[4]))
+                return
+            }
+            let flash = Data(replyData.dropFirst(5).prefix(Int(requestedLength)))
             switch address {
             case 0x6020:
                 NSLog("JoyConHIDService: %@ 出厂校准 0x6020 %d B: %@",
@@ -549,20 +562,60 @@ struct IMUCalibration {
 
     mutating func applyFactory(_ data: Data) {
         guard data.count >= 24 else { return }
-        accelOrigin = triple(data, 0)
-        accelSens = triple(data, 6)
-        gyroOrigin = triple(data, 12)
-        gyroSens = triple(data, 18)
+        let candidate = Self.Candidate(
+            accelOrigin: triple(data, 0), accelSens: triple(data, 6),
+            gyroOrigin: triple(data, 12), gyroSens: triple(data, 18)
+        )
+        guard Self.isPlausible(candidate) else {
+            NSLog("JoyConHIDService: 出厂校准数值不合理，保留默认系数")
+            return
+        }
+        accelOrigin = candidate.accelOrigin
+        accelSens = candidate.accelSens
+        gyroOrigin = candidate.gyroOrigin
+        gyroSens = candidate.gyroSens
         recompute()
     }
 
     mutating func applyUser(_ data: Data) {
-        guard data.count >= 20 else { return }
+        guard data.count >= 26 else { return }
         let magic = UInt16(data[0]) | (UInt16(data[1]) << 8)
         guard magic == 0xA1B2 else { return }
-        accelOrigin = triple(data, 2)
-        gyroOrigin = triple(data, 14)
+        let candidate = Self.Candidate(
+            accelOrigin: triple(data, 2), accelSens: triple(data, 8),
+            gyroOrigin: triple(data, 14), gyroSens: triple(data, 20)
+        )
+        guard Self.isPlausible(candidate) else {
+            NSLog("JoyConHIDService: 用户校准数值不合理，保留当前系数")
+            return
+        }
+        accelOrigin = candidate.accelOrigin
+        accelSens = candidate.accelSens
+        gyroOrigin = candidate.gyroOrigin
+        gyroSens = candidate.gyroSens
         recompute()
+    }
+
+    private struct Candidate {
+        let accelOrigin: (Float, Float, Float)
+        let accelSens: (Float, Float, Float)
+        let gyroOrigin: (Float, Float, Float)
+        let gyroSens: (Float, Float, Float)
+    }
+
+    /// Reject corrupted/misaligned calibration blocks. Valid Joy-Con values
+    /// are near accel sens ≈ 16384 and gyro sens ≈ 13371; garbage commonly
+    /// yields multi-g acceleration and hundreds of dps while the pad is still.
+    private static func isPlausible(_ c: Candidate) -> Bool {
+        func valid(_ origin: Float, _ sens: Float, _ lo: Float, _ hi: Float) -> Bool {
+            abs(origin) <= 4096 && sens >= lo && sens <= hi
+        }
+        return valid(c.accelOrigin.0, c.accelSens.0, 8000, 24000)
+            && valid(c.accelOrigin.1, c.accelSens.1, 8000, 24000)
+            && valid(c.accelOrigin.2, c.accelSens.2, 8000, 24000)
+            && valid(c.gyroOrigin.0, c.gyroSens.0, 8000, 20000)
+            && valid(c.gyroOrigin.1, c.gyroSens.1, 8000, 20000)
+            && valid(c.gyroOrigin.2, c.gyroSens.2, 8000, 20000)
     }
 
     private mutating func recompute() {

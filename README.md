@@ -7,6 +7,7 @@ macOS 菜单栏小工具：通过 IOKit HID 直连 Nintendo Switch Joy-Con（左
 - 双 Joy-Con 各自独立 IMU（加速度计 + 陀螺仪），slot 0 = 左手、slot 1 = 右手
 - 标准 Cemuhook DSU 服务端（`DSUC`/`DSUS`，版本 1001），端口 `26760`
 - 蓝牙 HID 直连，自动完成初始化序列：启用震动 → 启用 IMU → 读取 SPI 工厂/用户校准 → 切换 0x30 全报文模式
+- 校准读取会核对 SPI 应答的地址与长度，并拒绝不合理数值，避免延迟/错位应答把静止手柄算成多 g 加速度或数百 °/s 角速度
 - 只接管原始 `IOHIDUserDevice` 接口，忽略 macOS 的游戏控制器封装，避免双对象重复初始化导致报告停更
 - 校准数据按官方公式换算（accel = 4/(sens−origin) G，gyro = 936/(sens−origin) °/s），静止时 |a| ≈ 1 g
 - 运行时陀螺自动校零：静止窗口实测零偏并减掉，即使 SPI 校准读取失败也不会出现"没动却有体感"的漂移
