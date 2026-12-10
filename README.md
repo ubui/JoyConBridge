@@ -1,4 +1,4 @@
-# JoyConBridge
+# JoyConBridge （暂时不用这个软件了，换用nx2apple，直接能用joycon手柄的体感）
 
 macOS 菜单栏小工具：通过 IOKit HID 直连 Nintendo Switch Joy-Con（左/右各一只），将**双手独立体感数据**以 **Cemuhook DSU 协议**（UDP 26760）广播给本地模拟器（Astris 等 Ryujinx 系），让《有氧拳击》（Fitness Boxing）一类需要双手挥拳体感的游戏在 macOS 上真正可玩。
 
